@@ -14,7 +14,7 @@ After starting the application, open:
 
 To run the dashboard on another computer, install or provide:
 
-- Python 3.9 or newer. Python 3.11 or 3.12 is recommended.
+- Python 3.11 or 3.12. This version range is required for Dash compatibility.
 - `pip`, which normally comes with Python.
 - The files `app.py`, `requirements.txt`, `data/movies_cleaned.csv`, and
   `assets/styles.css`.
@@ -29,10 +29,10 @@ required.
 
 The direct Python dependencies are listed in `requirements.txt`:
 
-- `dash` — web application framework and callback server.
-- `dash-bootstrap-components` — Bootstrap layout and card components.
-- `pandas` — CSV loading, cleaning, filtering, and aggregation.
-- `plotly` — interactive scatter, bar, line, and histogram charts.
+- `dash`: web application framework and callback server.
+- `dash-bootstrap-components`: Bootstrap layout and card components.
+- `pandas`: CSV loading, cleaning, filtering, and aggregation.
+- `plotly`: interactive scatter, bar, line, and histogram charts.
 
 Running `python -m pip install -r requirements.txt` also installs the
 transitive dependencies required by those packages, including Flask,
@@ -102,7 +102,7 @@ py -3.11 -m venv .venv
 
 ## Setup and run on macOS or Linux
 
-1. Install Python 3.9 or newer.
+1. Install Python 3.11 or 3.12. This version range is required for Dash compatibility.
 2. Open Terminal in the project folder.
 3. Create and activate a virtual environment:
 
@@ -128,7 +128,7 @@ Keep the terminal open while using the dashboard. Press `Ctrl+C` to stop it.
 
 ## Data files and optional preprocessing
 
-The raw files under `archive/` are not required to run the dashboard when
+The raw files under `data/raw dataset/` are not required to run the dashboard when
 `data/movies_cleaned.csv` is included. They are required only when rebuilding
 the cleaned dataset with `data/prepare_data.py`.
 
@@ -156,23 +156,29 @@ library; those are already installed by `requirements.txt`.
 - Use box or lasso selection in the Budget vs. Revenue scatter plot.
 - Click a genre bar, timeline point, or rating bin to cross-filter the views.
 - Click **Reset All Filters** to restore the default view.
-- Movies without recorded budget or revenue are excluded from financial
-  range filters and financial charts; the interface reports this limitation.
+- Movies with missing or non-positive budget/revenue values are excluded from
+  financial range filters and financial charts; the interface reports coverage.
+- Budget vs. Revenue uses logarithmic axes, encodes popularity by marker size,
+  and shows the break-even line where revenue equals budget.
+- The genre chart reports median ROI and keeps every genre visible while
+  highlighting a selected genre.
+- The timeline aggregates median inflation-adjusted revenue by decade and
+  reports revenue in 2017 dollars.
 
 ## Submission files
 
-- `app.py` — Dash application and callbacks.
-- `requirements.txt` — Python dependencies.
-- `data/prepare_data.py` — reproducible preprocessing script.
-- `data/movies_cleaned.csv` — cleaned dashboard dataset.
-- `usability_report.md` — usability test tasks, observations, issues, and
+- `app.py`: Dash application and callbacks.
+- `requirements.txt`: Python dependencies.
+- `data/prepare_data.py`: reproducible preprocessing script.
+- `data/movies_cleaned.csv`: cleaned dashboard dataset.
+- `usability_report.md`: usability test tasks, observations, issues, and
   design changes.
-- `usability_report.pdf` — formatted usability report for submission.
-- `feedback_log.md` — concise early-feedback log and the resulting fixes.
-- `reflection.pdf` — compiled reflection for submission.
-- `cover_page.pdf` — required submission cover page.
-- `screenshots/` — annotated interaction screenshots.
-- `assets/styles.css` — dashboard-specific layout styling.
+- `usability_report.pdf`: formatted usability report for submission.
+- `feedback_log.md`: concise early-feedback log and the resulting fixes.
+- `reflection.pdf`: compiled reflection for submission.
+- `cover_page.pdf`: required submission cover page.
+- `screenshots/`: annotated interaction screenshots.
+- `assets/styles.css`: dashboard-specific layout styling.
 
 ## Data source
 

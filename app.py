@@ -25,9 +25,11 @@ def load_movies() -> pd.DataFrame:
     for column in [
         "budget_millions",
         "revenue_millions",
+        "revenue_2017_millions",
         "popularity",
         "vote_average",
         "release_year",
+        "return_multiple",
     ]:
         movies[column] = pd.to_numeric(movies[column], errors="coerce")
     return movies
@@ -69,6 +71,7 @@ def full_filter_state() -> dict:
         "revenue": [0, MAX_REVENUE],
         "year": [MIN_YEAR, MAX_YEAR],
         "rating": [0, 10],
+        "rating_bin": None,
         "selected_ids": None,
     }
 
@@ -95,15 +98,23 @@ def ids_from_genre(click_data: dict | None) -> set[str]:
 
 
 def ids_from_timeline(selection: dict | None) -> set[str]:
-    """Return movie IDs from the release years selected on the timeline."""
+    """Return movie IDs from the release decades selected on the timeline."""
     if not selection:
         return set()
-    years = {
+    decades = {
         int(point["x"])
         for point in selection.get("points", [])
         if point.get("x") is not None
     }
-    return set(MOVIES.loc[MOVIES["release_year"].isin(years), "id"])
+    return set(
+        MOVIES.loc[
+            MOVIES["release_year"].notna()
+            & MOVIES["release_year"].astype(int).map(
+                lambda year: year // 10 * 10
+            ).isin(decades),
+            "id",
+        ]
+    )
 
 
 def ids_from_rating(click_data: dict | None) -> set[str]:
@@ -137,6 +148,21 @@ def ids_for_controls(state: dict) -> set[str]:
     return set(selected["id"])
 
 
+def ids_for_context_controls(state: dict) -> set[str]:
+    """Apply non-genre controls to preserve all genre bars as context."""
+    context_state = dict(state)
+    context_state["genre"] = None
+    return ids_for_controls(context_state)
+
+
+def ids_for_rating_context(state: dict) -> set[str]:
+    """Apply explicit controls except the rating filter and chart selection."""
+    context_state = dict(state)
+    context_state["rating"] = [0, 10]
+    context_state["genre"] = state.get("genre")
+    return ids_for_controls(context_state)
+
+
 def empty_figure(message: str) -> go.Figure:
     """Create a consistent placeholder when a chart has no matching data."""
     figure = go.Figure()
@@ -163,6 +189,10 @@ def scatter_figure(data: pd.DataFrame) -> go.Figure:
     data = data.dropna(
         subset=["budget_millions", "revenue_millions", "vote_average"]
     )
+    data = data[
+        (data["budget_millions"] > 0)
+        & (data["revenue_millions"] > 0)
+    ]
     if data.empty:
         return empty_figure("No complete financial and rating data matches the filters")
     figure = px.scatter(
@@ -187,6 +217,7 @@ def scatter_figure(data: pd.DataFrame) -> go.Figure:
             "budget_millions": "Budget ($ millions)",
             "revenue_millions": "Revenue ($ millions)",
             "vote_average": "Vote average",
+            "popularity": "Popularity",
         },
         title="Budget vs. Revenue",
         template="plotly_white",
@@ -199,105 +230,181 @@ def scatter_figure(data: pd.DataFrame) -> go.Figure:
         uirevision="dataset",
         dragmode="select",
         margin={"l": 55, "r": 20, "t": 50, "b": 50},
+        xaxis={
+            "type": "log",
+            "title": "Budget ($ millions)",
+            "tickprefix": "$",
+        },
+        yaxis={
+            "type": "log",
+            "title": "Revenue ($ millions)",
+            "tickprefix": "$",
+        },
         coloraxis_colorbar={
             "title": "Vote average",
             "tickmode": "array",
             "tickvals": [0, 2, 4, 6, 8, 10],
         },
+        legend={"title": "Marker size = popularity"},
+    )
+    axis_min = max(
+        0.1,
+        min(data["budget_millions"].min(), data["revenue_millions"].min()),
+    )
+    axis_max = max(
+        data["budget_millions"].max(),
+        data["revenue_millions"].max(),
+    )
+    figure.add_shape(
+        type="line",
+        x0=axis_min,
+        y0=axis_min,
+        x1=axis_max,
+        y1=axis_max,
+        line={"color": "#64748B", "width": 1.5, "dash": "dash"},
     )
     return figure
 
 
-def genre_figure(data: pd.DataFrame) -> go.Figure:
-    """Build the grouped genre comparison using average revenue."""
+def genre_figure(data: pd.DataFrame, selected_genre: str | None = None) -> go.Figure:
+    """Build the grouped genre return comparison while preserving context."""
     summary = (
-        data.dropna(subset=["revenue_millions"])
-        .groupby("genre_group", as_index=False)["revenue_millions"]
-        .mean()
-        .sort_values("revenue_millions")
+        data.dropna(subset=["return_multiple"])
+        .groupby("genre_group", as_index=False)["return_multiple"]
+        .median()
+        .rename(columns={"return_multiple": "median_roi_multiple"})
+        .set_index("genre_group")
+        .reindex(GENRES, fill_value=0)
+        .reset_index()
+        .rename(columns={"genre_group": "genre_group"})
     )
-    if summary.empty:
-        return empty_figure("No revenue data matches the filters")
+    summary["median_roi_percent"] = (summary["median_roi_multiple"] - 1) * 100
+    summary["genre_order"] = summary["genre_group"].map(
+        {genre: index for index, genre in enumerate(GENRES)}
+    )
+    summary = summary.sort_values("genre_order")
+    colors = [
+        "#005A70" if genre == selected_genre else "#B8C2CC"
+        for genre in summary["genre_group"]
+    ]
     figure = px.bar(
         summary,
-        x="revenue_millions",
+        x="median_roi_percent",
         y="genre_group",
         orientation="h",
         custom_data=["genre_group"],
-        color_discrete_sequence=["#005A70"],
         labels={
-            "revenue_millions": "Average revenue ($ millions)",
+            "median_roi_percent": "Median ROI (%)",
             "genre_group": "",
         },
-        title="Average Revenue by Primary Genre",
+        title="Median ROI by Primary Genre",
         template="plotly_white",
+    )
+    figure.update_traces(marker={"color": colors})
+    figure.add_vline(
+        x=0,
+        line_width=1,
+        line_dash="dot",
+        line_color="#64748B",
     )
     figure.update_layout(
         uirevision="dataset",
         clickmode="event+select",
         margin={"l": 90, "r": 20, "t": 50, "b": 50},
+        yaxis={"categoryorder": "array", "categoryarray": GENRES},
     )
     return figure
 
 
 def timeline_figure(data: pd.DataFrame) -> go.Figure:
-    """Build the chronological average-revenue view."""
+    """Build the decade-level, inflation-adjusted revenue trend."""
+    decade_data = data.dropna(subset=["revenue_2017_millions"]).copy()
+    if decade_data.empty:
+        return empty_figure("No inflation-adjusted revenue data matches the filters")
+    decade_data["decade"] = (
+        decade_data["release_year"].dropna().astype(int) // 10 * 10
+    )
     summary = (
-        data.groupby("release_year", as_index=False)["revenue_millions"]
-        .mean()
-        .dropna()
-        .sort_values("release_year")
+        decade_data.groupby("decade", as_index=False)
+        .agg(
+            median_revenue=("revenue_2017_millions", "median"),
+            movie_count=("id", "size"),
+        )
+        .sort_values("decade")
     )
     if summary.empty:
         return empty_figure("No revenue data matches the filters")
     figure = px.line(
         summary,
-        x="release_year",
-        y="revenue_millions",
+        x="decade",
+        y="median_revenue",
         markers=True,
-        custom_data=["release_year"],
+        custom_data=["movie_count"],
         color_discrete_sequence=["#1B7837"],
         labels={
-            "release_year": "Release year",
-            "revenue_millions": "Average revenue ($ millions)",
+            "decade": "Release decade",
+            "median_revenue": "Median revenue ($ millions, 2017 dollars)",
         },
-        title="Average Revenue Trend Over Time",
+        title="Median Inflation-Adjusted Revenue by Decade",
         template="plotly_white",
     )
     figure.update_traces(
         mode="lines+markers",
         marker={"size": 8},
+        hovertemplate=(
+            "<b>%{x}s</b><br>"
+            "Median revenue: $%{y:.1f}M (2017 dollars)<br>"
+            "Movies: %{customdata[0]}<extra></extra>"
+        ),
         selected={"marker": {"opacity": 1}},
         unselected={"marker": {"opacity": 0.25}},
     )
     figure.update_layout(
         uirevision="dataset",
         margin={"l": 55, "r": 20, "t": 50, "b": 50},
+        xaxis={"dtick": 10},
     )
     return figure
 
 
-def rating_figure(data: pd.DataFrame) -> go.Figure:
-    """Build the half-point vote-average distribution."""
+def rating_figure(
+    data: pd.DataFrame,
+    selected_bin: float | None = None,
+) -> go.Figure:
+    """Build the complete half-point vote-average distribution."""
     ratings = data.dropna(subset=["vote_average"]).copy()
     if ratings.empty:
         return empty_figure("No ratings match the filters")
     ratings["rating_bin"] = (ratings["vote_average"] * 2).round() / 2
-    summary = (
+    observed = (
         ratings.groupby("rating_bin", as_index=False)
         .agg(movie_count=("id", "size"), rating_ids=("id", list))
         .sort_values("rating_bin")
     )
+    all_bins = [value / 2 for value in range(21)]
+    summary = pd.DataFrame({"rating_bin": all_bins}).merge(
+        observed,
+        on="rating_bin",
+        how="left",
+    )
+    summary["movie_count"] = summary["movie_count"].fillna(0).astype(int)
+    summary["rating_ids"] = summary["rating_ids"].apply(
+        lambda ids: ids if isinstance(ids, list) else []
+    )
+    colors = [
+        "#542788" if rating_bin == selected_bin else "#B8C2CC"
+        for rating_bin in summary["rating_bin"]
+    ]
     figure = px.bar(
         summary,
         x="rating_bin",
         y="movie_count",
         custom_data=["rating_ids"],
-        color_discrete_sequence=["#542788"],
         labels={"rating_bin": "Vote average", "movie_count": "Movie count"},
         title="Movie Rating Distribution",
         template="plotly_white",
     )
+    figure.update_traces(marker={"color": colors})
     figure.update_layout(
         uirevision="dataset",
         clickmode="event+select",
@@ -454,8 +561,8 @@ app.layout = dbc.Container(
                         className="g-3 filter-grid",
                     ),
                     html.P(
-                        "Movies without recorded budget or revenue are excluded "
-                        "from financial charts and range filters.",
+                        "Movies without recorded or positive budget/revenue values "
+                        "are excluded from financial charts and range filters.",
                         className="text-muted small mb-0 mt-3",
                     ),
                     dbc.Row(
@@ -490,7 +597,7 @@ app.layout = dbc.Container(
         dbc.Row(
             [
             metric_card("Movies with Complete Financial Data", "kpi-count"),
-                metric_card("Average Revenue", "kpi-revenue"),
+                metric_card("Median Return on Investment", "kpi-revenue"),
                 metric_card("Average Vote Rating", "kpi-rating"),
             ],
             className="g-3 mb-4",
@@ -503,7 +610,7 @@ app.layout = dbc.Container(
                             [
                                 html.H4("Budget vs. Revenue", className="card-title"),
                                 html.P(
-                                    "Use the filters above to compare movie groups. Viridis color encodes vote average.",
+                                    "Log axes compare financial scale; marker size encodes popularity. The dashed line marks revenue = budget.",
                                     className="text-muted small",
                                 ),
                                 dcc.Graph(
@@ -521,11 +628,11 @@ app.layout = dbc.Container(
                         dbc.CardBody(
                             [
                                 html.H4(
-                                    "Average Revenue by Primary Genre",
+                                    "Median ROI by Primary Genre",
                                     className="card-title",
                                 ),
                                 html.P(
-                                    "The six largest primary genres are shown individually; the rest are grouped into Other.",
+                                    "The six largest primary genres are shown individually; the rest are grouped into Other. Bars remain visible when one genre is selected.",
                                     className="text-muted small",
                                 ),
                                 dcc.Graph(
@@ -548,11 +655,11 @@ app.layout = dbc.Container(
                         dbc.CardBody(
                             [
                                 html.H4(
-                                    "Average Revenue Trend Over Time",
+                                    "Median Inflation-Adjusted Revenue by Decade",
                                     className="card-title",
                                 ),
                                 html.P(
-                                    "Use the release-year filter to compare eras.",
+                                    "Values are median revenues in 2017 dollars; hover for decade film counts.",
                                     className="text-muted small",
                                 ),
                                 dcc.Graph(
@@ -657,6 +764,7 @@ def update_filter_state(
         "revenue": revenue_range,
         "year": year_range,
         "rating": rating_range,
+        "rating_bin": previous.get("rating_bin") if previous else None,
         "selected_ids": previous.get("selected_ids") if previous else None,
     }
     base_ids = ids_for_controls(state)
@@ -667,6 +775,9 @@ def update_filter_state(
     elif ctx.triggered_id == "genre-bar-chart":
         chart_ids = ids_from_genre(genre_click)
         if chart_ids:
+            clicked_genre = genre_click["points"][0].get("y")
+            state["genre"] = clicked_genre
+            base_ids = ids_for_controls(state)
             state["selected_ids"] = sorted(base_ids & chart_ids)
     elif ctx.triggered_id == "timeline-chart":
         chart_ids = ids_from_timeline(timeline_selection)
@@ -675,6 +786,9 @@ def update_filter_state(
     elif ctx.triggered_id == "rating-histogram":
         chart_ids = ids_from_rating(rating_click)
         if chart_ids:
+            rating_points = rating_click.get("points", [])
+            if rating_points:
+                state["rating_bin"] = rating_points[0].get("x")
             state["selected_ids"] = sorted(base_ids & chart_ids)
     elif ctx.triggered_id in {
         "genre-filter",
@@ -683,13 +797,15 @@ def update_filter_state(
         "year-filter",
         "rating-filter",
     }:
+        if ctx.triggered_id == "rating-filter":
+            state["rating_bin"] = None
         if state["selected_ids"] is not None:
             state["selected_ids"] = sorted(
                 set(state["selected_ids"]) & base_ids
             )
     return (
         state,
-        no_update,
+        state["genre"] if ctx.triggered_id == "genre-bar-chart" else no_update,
         no_update,
         no_update,
         no_update,
@@ -722,25 +838,41 @@ def update_dashboard(
     else:
         selected = MOVIES[MOVIES["id"].isin(selected_ids)]
 
-    average_revenue = selected["revenue_millions"].mean()
+    context_ids = ids_for_context_controls(filter_state)
+    context_selected = MOVIES[MOVIES["id"].isin(context_ids)]
+    rating_context_ids = ids_for_rating_context(filter_state)
+    rating_context_selected = MOVIES[MOVIES["id"].isin(rating_context_ids)]
+    median_roi_multiple = selected["return_multiple"].median()
     average_rating = selected["vote_average"].mean()
-    revenue_text = (
-        f"${average_revenue:,.1f}M" if pd.notna(average_revenue) else "N/A"
+    roi_text = (
+        f"{(median_roi_multiple - 1) * 100:,.1f}%"
+        if pd.notna(median_roi_multiple)
+        else "N/A"
     )
     rating_text = f"{average_rating:.2f}" if pd.notna(average_rating) else "N/A"
+    complete_financial_count = len(
+        selected[
+            selected[["budget_millions", "revenue_millions"]]
+            .notna()
+            .all(axis=1)
+        ]
+    )
 
     return (
         scatter_figure(selected),
-        genre_figure(selected),
+        genre_figure(context_selected, filter_state.get("genre")),
         timeline_figure(selected),
-        rating_figure(selected),
-        f"{len(selected):,}",
-        revenue_text,
+        rating_figure(
+            rating_context_selected,
+            filter_state.get("rating_bin"),
+        ),
+        f"{complete_financial_count:,}",
+        roi_text,
         rating_text,
         (
-            f"Showing {len(selected):,} movies with complete financial data "
+            f"Showing {len(selected):,} movies "
             f"of {MOVIES['id'].nunique():,} released movies "
-            f"({MISSING_FINANCIAL_COUNT:,} missing budget or revenue)"
+            f"({complete_financial_count:,} with complete budget and revenue)"
         ),
     )
 
